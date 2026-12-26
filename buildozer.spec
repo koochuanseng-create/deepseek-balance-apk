@@ -17,6 +17,7 @@ android.permissions = INTERNET, ACCESS_NETWORK_STATE, MANAGE_EXTERNAL_STORAGE
 android.api = 31
 android.minapi = 21
 android.archs = arm64-v8a
+android.accept_sdk_license = True
 
 orientation = portrait
 fullscreen = 0
