@@ -27,6 +27,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: deepseek-balance-apk
-          path: bin/*.apk: Build_APK
-on: [push, workflow_dispatch]
-
+          path: bin/*.apk
