@@ -1,0 +1,363 @@
+import os
+import json
+import urllib.request
+import urllib.error
+import threading
+from http.server import HTTPServer, BaseHTTPRequestHandler
+from datetime import datetime
+
+KEY_FILE = "/storage/emulated/0/python3/Deepseek_API_key.txt"
+HOST = "127.0.0.1"
+PORT = 8765
+
+ACCOUNT_ID = "KcsdeepseekAPI#1"
+DEEPSEEK_URL = "https://platform.deepseek.com/"
+
+try:
+    from jnius import autoclass
+    _IS_ANDROID = True
+except Exception:
+    _IS_ANDROID = False
+
+
+def has_storage_access():
+    """True if we can read the key file (All files access granted on Android)."""
+    if not _IS_ANDROID:
+        return os.access(KEY_FILE, os.R_OK)
+    try:
+        Environment = autoclass("android.os.Environment")
+        if Environment.isExternalStorageManager():
+            return True
+    except Exception:
+        pass
+    # fallback direct check
+    return os.access(KEY_FILE, os.R_OK)
+
+
+def open_all_files_settings():
+    """Open Android's 'All files access' settings page for this app."""
+    if not _IS_ANDROID:
+        return False
+    try:
+        PythonActivity = autoclass("org.kivy.android.PythonActivity")
+        Intent = autoclass("android.content.Intent")
+        Settings = autoclass("android.provider.Settings")
+        Uri = autoclass("android.net.Uri")
+
+        activity = PythonActivity.mActivity
+        pkg = activity.getPackageName()
+
+        try:
+            intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
+            intent.setData(Uri.parse("package:" + pkg))
+            activity.startActivity(intent)
+            return True
+        except Exception:
+            intent = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+            activity.startActivity(intent)
+            return True
+    except Exception as e:
+        print("Failed to open settings:", e)
+        return False
+
+
+def open_browser(url):
+    """Open the local page in the phone's browser."""
+    if _IS_ANDROID:
+        try:
+            PythonActivity = autoclass("org.kivy.android.PythonActivity")
+            Intent = autoclass("android.content.Intent")
+            Uri = autoclass("android.net.Uri")
+
+            activity = PythonActivity.mActivity
+            intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            activity.startActivity(intent)
+            return True
+        except Exception as e:
+            print("Browser Intent failed:", e)
+    else:
+        try:
+            import webbrowser
+            if webbrowser.open(url):
+                return True
+        except Exception:
+            pass
+
+    # Fallback (works in Pydroid; may work in APK too)
+    os.system(f"am start -a android.intent.action.VIEW -d {url} >/dev/null 2>&1")
+    return False
+
+
+def read_api_key():
+    with open(KEY_FILE, "r", encoding="utf-8") as f:
+        lines = [line.strip() for line in f.read().splitlines() if line.strip()]
+    if not lines:
+        raise ValueError("API key file is empty.")
+    return lines[0]
+
+
+def fetch_balances():
+    try:
+        api_key = read_api_key()
+        url = "https://api.deepseek.com/user/balance"
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Accept": "application/json",
+        }
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=30) as response:
+            data = json.loads(response.read().decode("utf-8"))
+
+        balances = {"CNY": "0.00", "USD": "0.00"}
+        for info in data.get("balance_infos", []):
+            cur = info.get("currency", "").upper()
+            if cur in balances:
+                balances[cur] = info.get("total_balance", "0.00")
+
+        return balances, None
+
+    except urllib.error.HTTPError as e:
+        return None, f"HTTP Error {e.code}: {e.reason}"
+    except urllib.error.URLError as e:
+        return None, f"Network Error: {e.reason}"
+    except Exception as e:
+        return None, str(e)
+
+
+def build_html():
+    current_time = datetime.now().strftime("%d %b %Y · %H:%M:%S")
+
+    if not has_storage_access():
+        body = f"""
+        <div class="card">
+            <div class="label">Storage Permission Needed</div>
+            <div class="error-msg">
+                This app needs <b>All files access</b> to read:
+                <br><code>{KEY_FILE}</code>
+            </div>
+            <div class="btn-row">
+                <button class="grant-btn" onclick="grantAccess()">Grant All Files Access</button>
+                <button class="refresh-btn" onclick="location.reload()">I Granted — Refresh</button>
+            </div>
+        </div>
+        """
+    else:
+        balances, error = fetch_balances()
+        if error:
+            body = f"""
+            <div class="card">
+                <div class="label">Unable to Load Balance</div>
+                <div class="error-msg">{error}</div>
+            </div>
+            """
+        else:
+            cny = balances["CNY"]
+            usd = balances["USD"]
+            body = f"""
+            <div class="card">
+                <div class="label">Total Available · CNY</div>
+                <div class="amount">¥ {cny}</div>
+            </div>
+            <div class="card">
+                <div class="label">Total Available · USD</div>
+                <div class="amount">$ {usd}</div>
+            </div>
+            """
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>DeepSeek Balance</title>
+<style>
+    * {{ box-sizing: border-box; -webkit-tap-highlight-color: transparent; }}
+    html, body {{
+        margin: 0; padding: 0;
+        height: 100vh; height: 100dvh;
+        overflow: hidden;
+        background-color: #F5E9D3;
+        color: #3B2A1E;
+        font-family: "Segoe UI", Roboto, Arial, sans-serif;
+    }}
+    .screen {{
+        height: 100%; width: 100%;
+        padding: 16px 16px 20px 16px;
+        display: flex; flex-direction: column;
+        justify-content: space-between; align-items: center;
+    }}
+    .header {{ text-align: center; width: 100%; }}
+    h1 {{
+        margin: 0 0 8px 0; font-size: 26px; font-weight: 700;
+        color: #5A3A22; letter-spacing: 0.5px;
+    }}
+    .account-badge {{
+        display: inline-block;
+        background-color: #EFE0C6;
+        border: 1.5px solid #D9C09B;
+        border-radius: 12px;
+        padding: 5px 12px;
+        font-size: 16px; font-weight: 600;
+        color: #5E432C;
+        white-space: nowrap; max-width: 100%;
+    }}
+    .cards {{
+        width: 100%; flex: 1;
+        display: flex; flex-direction: column;
+        justify-content: center; gap: 14px;
+    }}
+    .card {{
+        width: 100%;
+        background-color: #FFF8EB;
+        border: 2px solid #E0C9A6;
+        border-radius: 24px;
+        padding: 18px 16px;
+        box-shadow: 0 8px 24px rgba(90, 60, 30, 0.10);
+        text-align: center;
+    }}
+    .label {{
+        font-size: 20px; font-weight: 600;
+        color: #7A5C44; margin-bottom: 8px;
+    }}
+    .amount {{
+        font-size: 48px; font-weight: 800;
+        color: #2E5038; line-height: 1.1;
+        word-break: break-all;
+    }}
+    .error-msg {{
+        font-size: 16px; color: #8A2E22;
+        line-height: 1.4; margin-top: 8px;
+        word-break: break-all;
+    }}
+    code {{ font-size: 12px; }}
+    .btn-row {{
+        margin-top: 14px;
+        display: flex; flex-direction: column; gap: 10px;
+    }}
+    .grant-btn, .refresh-btn {{
+        width: 100%; border: none; border-radius: 14px;
+        padding: 12px 0; font-size: 18px; font-weight: 700;
+        cursor: pointer;
+    }}
+    .grant-btn {{
+        background-color: #C97B4A; color: #FFFDF9;
+    }}
+    .refresh-btn {{
+        background-color: #E8D7BD; color: #5A3A22;
+    }}
+    .footer-info {{
+        text-align: center; width: 100%;
+        margin: 10px 0 12px 0; line-height: 1.5;
+    }}
+    .timestamp {{ font-size: 15px; color: #7A5C44; margin-bottom: 4px; }}
+    .platform-link {{
+        font-size: 15px; color: #9A5B2E;
+        text-decoration: underline; font-weight: 600;
+    }}
+    .close-btn {{
+        width: 100%; max-width: 420px;
+        background-color: #C97B4A;
+        color: #FFFDF9; border: none;
+        border-radius: 18px;
+        padding: 16px 0;
+        font-size: 24px; font-weight: 700;
+        box-shadow: 0 5px 14px rgba(140, 70, 30, 0.25);
+        cursor: pointer;
+    }}
+    .close-btn:active {{ background-color: #A86238; }}
+</style>
+</head>
+<body>
+<div class="screen">
+    <div class="header">
+        <h1>DeepSeek Balance</h1>
+        <div class="account-badge">Account ID: {ACCOUNT_ID}</div>
+    </div>
+    <div class="cards">{body}</div>
+    <div class="footer-info">
+        <div class="timestamp">Checked: {current_time}</div>
+        <a class="platform-link" href="{DEEPSEEK_URL}" target="_blank">platform.deepseek.com</a>
+    </div>
+    <button class="close-btn" onclick="closeWindow()">Close</button>
+</div>
+<script>
+    function grantAccess() {{
+        fetch('/grant').catch(() => {{}});
+        setTimeout(() => {{
+            const b = document.querySelector('.grant-btn');
+            if (b) b.textContent = 'Settings opened — enable "All files access"';
+        }}, 400);
+    }}
+    function closeWindow() {{
+        const btn = document.querySelector('.close-btn');
+        btn.textContent = 'Closed';
+        btn.style.backgroundColor = '#9C846B';
+        fetch('/shutdown').catch(() => {{}});
+        setTimeout(() => {{
+            window.open('', '_self');
+            window.close();
+            if (!window.closed) {{
+                btn.textContent = 'Done — You can go back';
+            }}
+        }}, 250);
+    }}
+</script>
+</body>
+</html>
+"""
+
+
+server_ref = None
+
+
+class BalanceHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        global server_ref
+
+        if self.path == "/favicon.ico":
+            self.send_response(204)
+            self.end_headers()
+            return
+
+        if self.path == "/grant":
+            open_all_files_settings()
+            self.send_response(204)
+            self.end_headers()
+            return
+
+        if self.path == "/shutdown":
+            self.send_response(200)
+            self.end_headers()
+            threading.Thread(target=self._shutdown_server).start()
+            return
+
+        html = build_html().encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(html)))
+        self.end_headers()
+        self.wfile.write(html)
+
+    def _shutdown_server(self):
+        threading.Timer(0.6, lambda: os._exit(0)).start()
+        if server_ref:
+            server_ref.shutdown()
+
+    def log_message(self, format, *args):
+        pass
+
+
+if __name__ == "__main__":
+    HTTPServer.allow_reuse_address = True
+    server_ref = HTTPServer((HOST, PORT), BalanceHandler)
+
+    print(f"Opening balance screen at: http://{HOST}:{PORT}")
+    threading.Timer(1.0, lambda: open_browser(f"http://{HOST}:{PORT}")).start()
+
+    try:
+        server_ref.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server_ref.server_close()
