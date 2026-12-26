@@ -1,11 +1,13 @@
 import os
 import json
+import socket
+import threading
 import urllib.request
 import urllib.error
-import threading
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from datetime import datetime
 
+# ---------------- Config ----------------
 KEY_FILE = "/storage/emulated/0/python3/Deepseek_API_key.txt"
 HOST = "127.0.0.1"
 PORT = 8765
@@ -13,15 +15,26 @@ PORT = 8765
 ACCOUNT_ID = "KcsdeepseekAPI#1"
 DEEPSEEK_URL = "https://platform.deepseek.com/"
 
+# ---------------- Kivy & Android ----------------
+from kivy.app import App
+from kivy.clock import Clock
+from kivy.core.window import Window
+from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.label import Label
+from kivy.uix.button import Button
+from kivy.utils import platform
+
+Window.clearcolor = (0.96, 0.91, 0.83, 1)  # #F5E9D3
+
 try:
     from jnius import autoclass
-    _IS_ANDROID = True
+    _IS_ANDROID = (platform == "android")
 except Exception:
     _IS_ANDROID = False
 
 
+# ---------------- Android helpers ----------------
 def has_storage_access():
-    """True if we can read the key file (All files access granted on Android)."""
     if not _IS_ANDROID:
         return os.access(KEY_FILE, os.R_OK)
     try:
@@ -30,12 +43,10 @@ def has_storage_access():
             return True
     except Exception:
         pass
-    # fallback direct check
     return os.access(KEY_FILE, os.R_OK)
 
 
 def open_all_files_settings():
-    """Open Android's 'All files access' settings page for this app."""
     if not _IS_ANDROID:
         return False
     try:
@@ -57,39 +68,32 @@ def open_all_files_settings():
             activity.startActivity(intent)
             return True
     except Exception as e:
-        print("Failed to open settings:", e)
+        print("Settings intent failed:", e)
         return False
 
 
 def open_browser(url):
-    """Open the local page in the phone's browser."""
-    if _IS_ANDROID:
-        try:
-            PythonActivity = autoclass("org.kivy.android.PythonActivity")
-            Intent = autoclass("android.content.Intent")
-            Uri = autoclass("android.net.Uri")
+    if not _IS_ANDROID:
+        return False
+    try:
+        PythonActivity = autoclass("org.kivy.android.PythonActivity")
+        Intent = autoclass("android.content.Intent")
+        Uri = autoclass("android.net.Uri")
 
-            activity = PythonActivity.mActivity
-            intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            activity.startActivity(intent)
-            return True
-        except Exception as e:
-            print("Browser Intent failed:", e)
-    else:
-        try:
-            import webbrowser
-            if webbrowser.open(url):
-                return True
-        except Exception:
-            pass
-
-    # Fallback (works in Pydroid; may work in APK too)
-    os.system(f"am start -a android.intent.action.VIEW -d {url} >/dev/null 2>&1")
-    return False
+        activity = PythonActivity.mActivity
+        intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        activity.startActivity(intent)
+        return True
+    except Exception as e:
+        print("Browser intent failed:", e)
+        return False
 
 
+# ---------------- Balance logic ----------------
 def read_api_key():
+    if not os.path.exists(KEY_FILE):
+        raise FileNotFoundError(f"Key file not found:\n{KEY_FILE}")
     with open(KEY_FILE, "r", encoding="utf-8") as f:
         lines = [line.strip() for line in f.read().splitlines() if line.strip()]
     if not lines:
@@ -133,8 +137,8 @@ def build_html():
         <div class="card">
             <div class="label">Storage Permission Needed</div>
             <div class="error-msg">
-                This app needs <b>All files access</b> to read:
-                <br><code>{KEY_FILE}</code>
+                Grant <b>All files access</b> so the app can read:<br>
+                <code>{KEY_FILE}</code>
             </div>
             <div class="btn-row">
                 <button class="grant-btn" onclick="grantAccess()">Grant All Files Access</button>
@@ -152,16 +156,14 @@ def build_html():
             </div>
             """
         else:
-            cny = balances["CNY"]
-            usd = balances["USD"]
             body = f"""
             <div class="card">
                 <div class="label">Total Available · CNY</div>
-                <div class="amount">¥ {cny}</div>
+                <div class="amount">¥ {balances["CNY"]}</div>
             </div>
             <div class="card">
                 <div class="label">Total Available · USD</div>
-                <div class="amount">$ {usd}</div>
+                <div class="amount">$ {balances["USD"]}</div>
             </div>
             """
 
@@ -231,21 +233,14 @@ def build_html():
         word-break: break-all;
     }}
     code {{ font-size: 12px; }}
-    .btn-row {{
-        margin-top: 14px;
-        display: flex; flex-direction: column; gap: 10px;
-    }}
+    .btn-row {{ margin-top: 14px; display: flex; flex-direction: column; gap: 10px; }}
     .grant-btn, .refresh-btn {{
         width: 100%; border: none; border-radius: 14px;
         padding: 12px 0; font-size: 18px; font-weight: 700;
         cursor: pointer;
     }}
-    .grant-btn {{
-        background-color: #C97B4A; color: #FFFDF9;
-    }}
-    .refresh-btn {{
-        background-color: #E8D7BD; color: #5A3A22;
-    }}
+    .grant-btn {{ background-color: #C97B4A; color: #FFFDF9; }}
+    .refresh-btn {{ background-color: #E8D7BD; color: #5A3A22; }}
     .footer-info {{
         text-align: center; width: 100%;
         margin: 10px 0 12px 0; line-height: 1.5;
@@ -286,7 +281,7 @@ def build_html():
         fetch('/grant').catch(() => {{}});
         setTimeout(() => {{
             const b = document.querySelector('.grant-btn');
-            if (b) b.textContent = 'Settings opened — enable "All files access"';
+            if (b) b.textContent = 'Settings opened — enable All files access';
         }}, 400);
     }}
     function closeWindow() {{
@@ -308,7 +303,9 @@ def build_html():
 """
 
 
+# ---------------- HTTP server ----------------
 server_ref = None
+server_started = False
 
 
 class BalanceHandler(BaseHTTPRequestHandler):
@@ -321,7 +318,7 @@ class BalanceHandler(BaseHTTPRequestHandler):
             return
 
         if self.path == "/grant":
-            open_all_files_settings()
+            Clock.schedule_once(lambda dt: open_all_files_settings(), 0)
             self.send_response(204)
             self.end_headers()
             return
@@ -340,24 +337,150 @@ class BalanceHandler(BaseHTTPRequestHandler):
         self.wfile.write(html)
 
     def _shutdown_server(self):
-        threading.Timer(0.6, lambda: os._exit(0)).start()
         if server_ref:
-            server_ref.shutdown()
+            try:
+                server_ref.shutdown()
+            except Exception:
+                pass
+        threading.Timer(0.5, lambda: os._exit(0)).start()
 
     def log_message(self, format, *args):
         pass
 
 
-if __name__ == "__main__":
+def start_server_if_needed():
+    global server_ref, server_started
+    if server_started:
+        return
+
     HTTPServer.allow_reuse_address = True
-    server_ref = HTTPServer((HOST, PORT), BalanceHandler)
-
-    print(f"Opening balance screen at: http://{HOST}:{PORT}")
-    threading.Timer(1.0, lambda: open_browser(f"http://{HOST}:{PORT}")).start()
-
     try:
-        server_ref.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server_ref.server_close()
+        server_ref = HTTPServer((HOST, PORT), BalanceHandler)
+    except OSError:
+        # Port already bound; reuse existing running server
+        server_started = True
+        return
+
+    t = threading.Thread(target=server_ref.serve_forever, daemon=True)
+    t.start()
+    server_started = True
+
+
+# ---------------- Kivy UI ----------------
+class BalanceRoot(BoxLayout):
+    def __init__(self, **kwargs):
+        super().__init__(orientation="vertical", padding=24, spacing=16, **kwargs)
+
+        self.title_lbl = Label(
+            text="[b]DeepSeek Balance[/b]",
+            markup=True,
+            font_size="26sp",
+            color=(0.35, 0.23, 0.13, 1),
+        )
+        self.add_widget(self.title_lbl)
+
+        self.status_lbl = Label(
+            text="Starting local server...",
+            font_size="16sp",
+            color=(0.48, 0.36, 0.27, 1),
+            halign="center",
+            valign="middle",
+        )
+        self.status_lbl.bind(size=self._update_text_size)
+        self.add_widget(self.status_lbl)
+
+        self.open_btn = self._make_btn("Open Balance in Browser", (0.79, 0.48, 0.29, 1))
+        self.open_btn.bind(on_release=self._on_open)
+        self.add_widget(self.open_btn)
+
+        self.grant_btn = self._make_btn("Grant All Files Access", (0.73, 0.62, 0.45, 1))
+        self.grant_btn.bind(on_release=self._on_grant)
+        self.add_widget(self.grant_btn)
+
+        self.exit_btn = self._make_btn("Exit App", (0.61, 0.52, 0.42, 1))
+        self.exit_btn.bind(on_release=self._on_exit)
+        self.add_widget(self.exit_btn)
+
+    def _update_text_size(self, instance, value):
+        instance.text_size = (value[0] - 20, None)
+
+    def _make_btn(self, text, bg):
+        btn = Button(
+            text=text,
+            font_size="18sp",
+            bold=True,
+            background_normal="",
+            background_color=bg,
+            color=(1, 0.99, 0.97, 1),
+        )
+        return btn
+
+    def _on_open(self, *args):
+        url = f"http://{HOST}:{PORT}"
+        if not open_browser(url):
+            self.set_status("Could not open browser automatically.\nOpen manually: " + url)
+
+    def _on_grant(self, *args):
+        if open_all_files_settings():
+            self.set_status("Enable 'All files access' in Settings,\nthen tap Open Balance in Browser.")
+        else:
+            self.set_status("Open manually:\nSettings → Apps → DeepSeek Balance → Permissions")
+
+    def _on_exit(self, *args):
+        os._exit(0)
+
+    def set_status(self, msg):
+        self.status_lbl.text = msg
+
+
+class DeepSeekBalanceApp(App):
+    def build(self):
+        self.root_widget = BalanceRoot()
+        return self.root_widget
+
+    def on_start(self):
+        Clock.schedule_once(self._init_after_ui, 0.3)
+
+    def _init_after_ui(self, dt):
+        try:
+            start_server_if_needed()
+            url = f"http://{HOST}:{PORT}"
+            granted = has_storage_access()
+
+            if granted and os.path.exists(KEY_FILE):
+                self.root_widget.set_status(f"Server running.\nOpening browser...\n{url}")
+                Clock.schedule_once(lambda d: open_browser(url), 0.5)
+            elif not granted:
+                self.root_widget.set_status(
+                    "Permission needed to read:\n"
+                    f"{KEY_FILE}\n\n"
+                    "1. Tap 'Grant All Files Access'\n"
+                    "2. Enable it in Settings\n"
+                    "3. Tap 'Open Balance in Browser'"
+                )
+            else:
+                self.root_widget.set_status(
+                    f"Key file missing:\n{KEY_FILE}\n\n"
+                    "Create this file with your API key on line 1,\n"
+                    "then tap 'Open Balance in Browser'."
+                )
+        except Exception as e:
+            self.root_widget.set_status(f"Startup error:\n{e}")
+
+    def on_resume(self):
+        # Refresh permission status when user returns from Settings/browser
+        try:
+            if has_storage_access():
+                self.root_widget.set_status(
+                    f"Storage access OK.\nServer: http://{HOST}:{PORT}\n"
+                    "Tap 'Open Balance in Browser' to refresh."
+                )
+        except Exception:
+            pass
+
+    def on_pause(self):
+        return True
+
+
+if __name__ == "__main__":
+    DeepSeekBalanceApp().run()
