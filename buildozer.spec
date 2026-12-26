@@ -5,7 +5,8 @@ package.domain = org.kcs
 source.dir = .
 source.include_exts = py,txt
 version = 1.0
-
+# 关键修复：明确指定使用稳定版 build-tools，绕过 Buildozer 请求错误预览版的 bug
+android.build_tools = 37.0.0
 requirements = python3,kivy,android,pyjnius
 orientation = portrait
 fullscreen = 0
