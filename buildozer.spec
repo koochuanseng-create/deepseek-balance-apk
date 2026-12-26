@@ -20,3 +20,6 @@ android.archs = arm64-v8a
 
 orientation = portrait
 fullscreen = 0
+
+# Pin python-for-android to avoid moving develop branch breakage
+p4a.branch = master
