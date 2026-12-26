@@ -41,7 +41,7 @@ android.add_jars =
 android.logcat_filters = *:S python:D
 
 # python-for-android
-p4a.branch = develop
+p4a.branch = master
 p4a.local_recipes =
 
 [buildozer]
