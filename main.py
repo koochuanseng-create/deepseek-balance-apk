@@ -366,6 +366,18 @@ def start_server_if_needed():
     server_started = True
 
 
+def wait_for_server(timeout_seconds=5.0):
+    deadline = datetime.now().timestamp() + timeout_seconds
+    while datetime.now().timestamp() < deadline:
+        try:
+            with socket.create_connection((HOST, PORT), timeout=0.25):
+                return True
+        except OSError:
+            pass
+        threading.Event().wait(0.1)
+    return False
+
+
 # ---------------- Kivy UI ----------------
 class BalanceRoot(BoxLayout):
     def __init__(self, **kwargs):
@@ -417,8 +429,25 @@ class BalanceRoot(BoxLayout):
 
     def _on_open(self, *args):
         url = f"http://{HOST}:{PORT}"
-        if not open_browser(url):
-            self.set_status("Could not open browser automatically.\nOpen manually: " + url)
+        self.set_status("Starting local server...")
+        threading.Thread(target=self._open_when_ready, args=(url,), daemon=True).start()
+
+    def _open_when_ready(self, url):
+        if not wait_for_server(5.0):
+            Clock.schedule_once(
+                lambda dt: self.set_status(
+                    "Local server did not start.\nTap Open Balance in Browser to retry."
+                ),
+                0,
+            )
+            return
+        Clock.schedule_once(
+            lambda dt: self.set_status(
+                f"Server ready.\nOpening browser...\n{url}"
+            ),
+            0,
+        )
+        Clock.schedule_once(lambda dt: open_browser(url), 0.2)
 
     def _on_grant(self, *args):
         if open_all_files_settings():
@@ -444,12 +473,13 @@ class DeepSeekBalanceApp(App):
     def _init_after_ui(self, dt):
         try:
             start_server_if_needed()
-            url = f"http://{HOST}:{PORT}"
             granted = has_storage_access()
 
             if granted and os.path.exists(KEY_FILE):
-                self.root_widget.set_status(f"Server running.\nOpening browser...\n{url}")
-                Clock.schedule_once(lambda d: open_browser(url), 0.5)
+                self.root_widget.set_status(
+                    f"Server ready.\nTap Open Balance in Browser.\n"
+                    f"http://{HOST}:{PORT}"
+                )
             elif not granted:
                 self.root_widget.set_status(
                     "Permission needed to read:\n"
