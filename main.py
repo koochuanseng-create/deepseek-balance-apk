@@ -10,7 +10,7 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 from datetime import datetime
 
 # ---------------- Config ----------------
-KEY_FILE = "/storage/emulated/0/python3/Deepseek_API_key.txt"
+KEY_FILE = "/storage/emulated/0/python3/DeepSeek_API_key.txt"
 HOST = "127.0.0.1"
 PORT = 8765
 
