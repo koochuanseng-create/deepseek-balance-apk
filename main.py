@@ -4,6 +4,8 @@ import socket
 import threading
 import urllib.request
 import urllib.error
+import ssl
+import html
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from datetime import datetime
 
@@ -110,7 +112,12 @@ def fetch_balances():
             "Accept": "application/json",
         }
         req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=30) as response:
+        try:
+            import certifi
+            ssl_context = ssl.create_default_context(cafile=certifi.where())
+        except Exception:
+            ssl_context = ssl.create_default_context()
+        with urllib.request.urlopen(req, timeout=30, context=ssl_context) as response:
             data = json.loads(response.read().decode("utf-8"))
 
         balances = {"CNY": "0.00", "USD": "0.00"}
@@ -149,10 +156,11 @@ def build_html():
     else:
         balances, error = fetch_balances()
         if error:
+            safe_error = html.escape(str(error))
             body = f"""
             <div class="card">
                 <div class="label">Unable to Load Balance</div>
-                <div class="error-msg">{error}</div>
+                <div class="error-msg">{safe_error}</div>
             </div>
             """
         else:
